@@ -14,12 +14,32 @@ from torch import nn, Tensor
 from typing import Any, Union
 
 
+class ValTransforms(nn.Module):
+    """Deterministic resize-only transform for validation.
+    Resizes image and masks to fit within img_size (scale-to-fit, no crop/flip)."""
+
+    def __init__(self, img_size: tuple[int, int]):
+        super().__init__()
+        self.img_size = img_size
+
+    def forward(
+        self, img: Tensor, target: dict[str, Any]
+    ) -> tuple[Tensor, dict[str, Any]]:
+        h, w = img.shape[-2], img.shape[-1]
+        factor = min(self.img_size[0] / h, self.img_size[1] / w)
+        new_h, new_w = round(h * factor), round(w * factor)
+        img = F.resize(img, [new_h, new_w])
+        target["masks"] = F.resize(target["masks"], [new_h, new_w])
+        return img, target
+
+
 class Transforms(nn.Module):
     def __init__(
         self,
         img_size: tuple[int, int],
         color_jitter_enabled: bool,
         scale_range: tuple[float, float],
+        vertical_flip_enabled: bool = False,
         max_brightness_delta: int = 32,
         max_contrast_factor: float = 0.5,
         saturation_factor: float = 0.5,
@@ -35,6 +55,9 @@ class Transforms(nn.Module):
         self.max_hue_delta = max_hue_delta / 360.0
 
         self.random_horizontal_flip = T.RandomHorizontalFlip()
+        self.vertical_flip_enabled = vertical_flip_enabled
+        if vertical_flip_enabled:
+            self.random_vertical_flip = T.RandomVerticalFlip()
         self.scale_jitter = T.ScaleJitter(target_size=img_size, scale_range=scale_range)
         self.random_crop = T.RandomCrop(img_size)
 
@@ -105,6 +128,8 @@ class Transforms(nn.Module):
 
         img = self.color_jitter(img)
         img, target = self.random_horizontal_flip(img, target)
+        if self.vertical_flip_enabled:
+            img, target = self.random_vertical_flip(img, target)
         img, target = self.scale_jitter(img, target)
         img, target = self.pad(img, target)
         img, target = self.random_crop(img, target)

@@ -41,6 +41,9 @@ class MaskClassificationSemantic(LightningModule):
         ckpt_path: Optional[str] = None,
         delta_weights: bool = False,
         load_ckpt_class_head: bool = True,
+        freeze_backbone: bool = False,
+        sliding_window_2d: bool = False,
+        sliding_window_overlap: float = 0.2,
     ):
         super().__init__(
             network=network,
@@ -59,7 +62,10 @@ class MaskClassificationSemantic(LightningModule):
             ckpt_path=ckpt_path,
             delta_weights=delta_weights,
             load_ckpt_class_head=load_ckpt_class_head,
+            freeze_backbone=freeze_backbone,
         )
+        self.sliding_window_2d = sliding_window_2d
+        self.sliding_window_overlap = sliding_window_overlap
 
         self.save_hyperparameters(ignore=["_class_path"])
 
@@ -90,7 +96,10 @@ class MaskClassificationSemantic(LightningModule):
         imgs, targets = batch
 
         img_sizes = [img.shape[-2:] for img in imgs]
-        crops, origins = self.window_imgs_semantic(imgs)
+        if self.sliding_window_2d:
+            crops, origins = self.window_imgs_semantic_2d(imgs, self.sliding_window_overlap)
+        else:
+            crops, origins = self.window_imgs_semantic(imgs)
         mask_logits_per_layer, class_logits_per_layer = self(crops)
 
         targets = self.to_per_pixel_targets_semantic(targets, self.ignore_idx)
@@ -100,7 +109,10 @@ class MaskClassificationSemantic(LightningModule):
         ):
             mask_logits = F.interpolate(mask_logits, self.img_size, mode="bilinear")
             crop_logits = self.to_per_pixel_logits_semantic(mask_logits, class_logits)
-            logits = self.revert_window_logits_semantic(crop_logits, origins, img_sizes)
+            if self.sliding_window_2d:
+                logits = self.revert_window_logits_semantic_2d(crop_logits, origins, img_sizes)
+            else:
+                logits = self.revert_window_logits_semantic(crop_logits, origins, img_sizes)
 
             self.update_metrics_semantic(logits, targets, i)
 

@@ -178,3 +178,9 @@ cython_debug/
 
 # PyPI configuration file
 .pypirc
+
+# CRIOBE local
+logs/
+data
+.idea/
+augmentations.html

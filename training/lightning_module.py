@@ -59,6 +59,7 @@ class LightningModule(lightning.LightningModule):
         ckpt_path=None,
         delta_weights=False,
         load_ckpt_class_head=True,
+        freeze_backbone=False,
     ):
         super().__init__()
 
@@ -97,6 +98,11 @@ class LightningModule(lightning.LightningModule):
             incompatible_keys = self.load_state_dict(ckpt, strict=False)
             self._raise_on_incompatible(incompatible_keys, load_ckpt_class_head)
 
+        if freeze_backbone:
+            for p in self.network.encoder.parameters():
+                p.requires_grad_(False)
+            logging.info("Backbone frozen: encoder parameters will not be updated")
+
         self.log = torch.compiler.disable(self.log)  # type: ignore
 
     def configure_optimizers(self):
@@ -113,6 +119,9 @@ class LightningModule(lightning.LightningModule):
         ).tolist()
 
         for name, param in reversed(list(self.named_parameters())):
+            if not param.requires_grad:
+                continue
+
             lr = self.lr
 
             if name.replace("network.encoder.backbone.", "") in encoder_param_names:
@@ -595,7 +604,12 @@ class LightningModule(lightning.LightningModule):
 
         block_postfix = self.block_postfix(block_idx)
         name = f"{log_prefix}_pred_{batch_idx}{block_postfix}"
-        self.trainer.logger.experiment.log({name: [wandb.Image(Image.open(buf))]})
+        experiment = self.trainer.logger.experiment
+        if hasattr(experiment, "log"):
+            experiment.log({name: [wandb.Image(Image.open(buf))]})
+        else:
+            img_tensor = torch.from_numpy(np.array(Image.open(buf))).permute(2, 0, 1)
+            experiment.add_image(name, img_tensor, self.global_step)
 
     @torch.compiler.disable
     def scale_img_size_semantic(self, size: tuple[int, int]):
@@ -654,6 +668,66 @@ class LightningModule(lightning.LightningModule):
             else:
                 logit_sums[img_i][:, :, start:end] += crop_logits[crop_i]
                 logit_counts[img_i][:, :, start:end] += 1
+
+        return [
+            interpolate(
+                (sums / counts)[None, ...],
+                img_sizes[i],
+                mode="bilinear",
+            )[0]
+            for i, (sums, counts) in enumerate(zip(logit_sums, logit_counts))
+        ]
+
+    @staticmethod
+    def _sliding_positions(size: int, crop_size: int, overlap_ratio: float) -> list[int]:
+        """Returns crop start positions with ~overlap_ratio overlap, covering [0, size]."""
+        if size <= crop_size:
+            return [0]
+        step = max(1, int(crop_size * (1 - overlap_ratio)))
+        positions = list(range(0, size - crop_size, step))
+        if not positions or positions[-1] + crop_size < size:
+            positions.append(size - crop_size)
+        return positions
+
+    @torch.compiler.disable
+    def window_imgs_semantic_2d(self, imgs, overlap_ratio: float = 0.2):
+        """2D sliding window: tiles crop_h × crop_w crops with fixed overlap over the image.
+        Uses the same max-scaling as the 1D window so both H and W ≥ img_size."""
+        crops, origins = [], []
+        crop_h, crop_w = self.img_size
+
+        for i, img in enumerate(imgs):
+            new_h, new_w = self.scale_img_size_semantic(img.shape[-2:])
+            pil_img = Image.fromarray(img.permute(1, 2, 0).cpu().numpy())
+            resized = pil_img.resize((new_w, new_h), Image.BILINEAR)
+            resized = torch.from_numpy(np.array(resized)).permute(2, 0, 1).to(img.device)
+
+            pos_h = self._sliding_positions(new_h, crop_h, overlap_ratio)
+            pos_w = self._sliding_positions(new_w, crop_w, overlap_ratio)
+
+            for h_start in pos_h:
+                h_end = h_start + crop_h
+                for w_start in pos_w:
+                    w_end = w_start + crop_w
+                    crops.append(resized[:, h_start:h_end, w_start:w_end])
+                    origins.append((i, h_start, h_end, w_start, w_end))
+
+        return torch.stack(crops), origins
+
+    def revert_window_logits_semantic_2d(self, crop_logits, origins, img_sizes):
+        logit_sums, logit_counts = [], []
+        for size in img_sizes:
+            h, w = self.scale_img_size_semantic(size)
+            logit_sums.append(
+                torch.zeros((crop_logits.shape[1], h, w), device=crop_logits.device)
+            )
+            logit_counts.append(
+                torch.zeros((crop_logits.shape[1], h, w), device=crop_logits.device)
+            )
+
+        for crop_i, (img_i, h_start, h_end, w_start, w_end) in enumerate(origins):
+            logit_sums[img_i][:, h_start:h_end, w_start:w_end] += crop_logits[crop_i]
+            logit_counts[img_i][:, h_start:h_end, w_start:w_end] += 1
 
         return [
             interpolate(
