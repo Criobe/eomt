@@ -1,0 +1,44 @@
+trainer:
+  max_epochs: 100
+  check_val_every_n_epoch: 2
+  accumulate_grad_batches: 2
+  log_every_n_steps: 1
+  logger:
+    class_path: lightning.pytorch.loggers.TensorBoardLogger
+    init_args:
+      save_dir: logs
+      name: criobe_finegrained_semantic_eomt_large_518_dinov2
+
+model:
+  class_path: training.mask_classification_semantic.MaskClassificationSemantic
+  init_args:
+    attn_mask_annealing_enabled: True
+    # ~25/50/75/100% of total steps (242 imgs / batch 4 / accum 2 * 100 epochs ≈ 3025 steps)
+    attn_mask_annealing_start_steps: [756,  1512, 2268, 3025]
+    attn_mask_annealing_end_steps:   [1512, 2268, 3025, 3781]
+    lr: 2e-4
+    llrd_l2_enabled: False
+    warmup_steps: [300, 600]
+    delta_weights: False
+    load_ckpt_class_head: False
+    freeze_backbone: True
+    sliding_window_2d: True
+    sliding_window_overlap: 0.2
+    ignore_idx: 255
+    network:
+      class_path: models.eomt.EoMT
+      init_args:
+        num_q: 32
+        encoder:
+          class_path: models.vit.ViT
+
+data:
+  class_path: datasets.coral_semantic.CriobeFineGrainedAnnotatedSemantic
+  init_args:
+    num_classes: 16
+    img_size: [518, 518]
+    scale_range: [1.8, 2]
+    vertical_flip_enabled: true
+    color_jitter_enabled: true
+    max_val_img_size: [1280, 1280]
+    batch_size: 4

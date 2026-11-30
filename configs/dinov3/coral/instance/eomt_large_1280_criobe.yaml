@@ -1,0 +1,41 @@
+trainer:
+  max_epochs: 100
+  check_val_every_n_epoch: 10
+  accumulate_grad_batches: 16
+  log_every_n_steps: 1
+  logger:
+    class_path: lightning.pytorch.loggers.TensorBoardLogger
+    init_args:
+      save_dir: logs
+      name: criobe_finegrained_instance_eomt_large_1280_dinov3
+
+model:
+  class_path: training.mask_classification_instance.MaskClassificationInstance
+  init_args:
+    attn_mask_annealing_enabled: True
+    # ~25/50/75/100% of total steps (242 images / batch_size=1 / accum=16 * 100 epochs = ~1512 steps)
+    attn_mask_annealing_start_steps: [378,  756, 1134, 1512]
+    attn_mask_annealing_end_steps:   [756, 1134, 1512, 1890]
+    lr: 2e-4
+    llrd_l2_enabled: False
+    warmup_steps: [150, 300]
+    delta_weights: True
+    load_ckpt_class_head: False
+    freeze_backbone: True
+    network:
+      class_path: models.eomt.EoMT
+      init_args:
+        num_q: 200
+        encoder:
+          class_path: models.vit.ViT
+          init_args:
+            backbone_name: facebook/dinov3-vitl16-pretrain-lvd1689m
+
+data:
+  class_path: datasets.criobe_finegrained_annotated.CriobeFineGrainedAnnotated
+  init_args:
+    num_classes: 16
+    img_size: [1280, 1280]
+    scale_range: [0.3, 0.5]
+    vertical_flip_enabled: true
+    val_img_size: [1280, 1280]
